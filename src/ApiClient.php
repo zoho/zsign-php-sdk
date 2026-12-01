@@ -31,11 +31,12 @@ abstract class ApiClient{
 
     private static function makeCall( $URL, $method, $queryparams, $postData=[], $MultipartFormData, $file_response, $authorizedCall ){
         
+        $requestURL = $URL;
         if( isset($queryparams) ){
-            if( strpos( $URL, "?") == false ){
-                $URL .= "?".http_build_query($queryparams);
+            if( strpos( $requestURL, "?") === false ){
+                $requestURL .= "?".http_build_query($queryparams);
             }else{
-                $URL .= "&".http_build_query($queryparams);
+                $requestURL .= "&".http_build_query($queryparams);
             }
         }
 
@@ -60,7 +61,7 @@ abstract class ApiClient{
         $curl = curl_init();
 
         curl_setopt_array($curl, array(
-          CURLOPT_URL => $URL,
+          CURLOPT_URL => $requestURL,
           CURLOPT_RETURNTRANSFER => true,
           CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
           // CURLOPT_SAFE_UPLOAD => false,
@@ -70,17 +71,12 @@ abstract class ApiClient{
           // ,CURLOPT_VERBOSE   => 1
         )); 
 
-       // $fp;
-       // $headers;
+        $path = null;
+        $tmp = null;
+        $fp = null;
+        $headers = array();
         if( $file_response ){
-                $path = ZohoSign::getDownloadPath();
-                $Fname = $path."zs_temp_file";
-
-                if( !is_dir($path) ){
-                    throw new SignException("Unable to write to path($path).", -1);
-                }
-
-                $fp = fopen ( $Fname, 'w+');
+                list( $path, $tmp, $fp ) = self::openDownloadTempFile();
 
                 curl_setopt($curl, CURLOPT_FILE, $fp);
                 curl_setopt($curl, CURLOPT_FOLLOWLOCATION, true);
@@ -111,7 +107,17 @@ abstract class ApiClient{
         $status     = curl_getinfo( $curl );    
         
                 
-        curl_close($curl); 
+        curl_close($curl);
+
+        if( $file_response ){
+            if( $fp ){
+                fclose($fp);
+            }
+            if( $status["http_code"] != 200 ){
+                $response = ( is_string($tmp) && is_file($tmp) ) ? file_get_contents($tmp) : '';
+                self::deleteDownloadTempFile($tmp);
+            }
+        }
 
         //$mediaName;
         
@@ -121,7 +127,7 @@ abstract class ApiClient{
             //   SIGN API/Authorized call
 
             if( $status["http_code"]!=401 ){
-                $retry_attempts = 0;
+                self::$retry_attempts = 0;
             }
 
             switch( $status["http_code"] ){
@@ -134,12 +140,7 @@ abstract class ApiClient{
 
                 case 200:
                     if( $file_response ){
-                        
-                        $mediaName = substr( explode("=", explode(";", $headers['content-disposition'][0])[1] )[1], 1,-1);
-                        if( isset($mediaName) ){
-                            rename( $path."zs_temp_file", $path.urldecode($mediaName) );
-                        }
-                        fclose($fp);
+                        self::publishDownload($path, $tmp, $headers);
                         return true;
 
                     }else{ 
@@ -167,7 +168,7 @@ abstract class ApiClient{
                         $errorMessage = self::constructErrorMessageFromAPIResponse( $responseJson );
                         throw new SignException( $http_code_msg . $errorMessage, $responseJson->code );
                     }else{
-                        throw new SignException( $http_code_msg." Bad Request. $method : $URL ", -1 );
+                        throw new SignException( $http_code_msg." Bad Request. $method : $requestURL ", -1 );
                     }
                     break;
 
@@ -182,8 +183,8 @@ abstract class ApiClient{
                         // Access token Expired
                         $resp = ZohoSign::getCurrentUser()->generateAccessTokenUsingRefreshToken();
                         // UpdateOAuth::updateAccessToken($resp);
-                        if( isset($resp) && $retry_attempts==0 ){
-                            ++$retry_attempts;
+                        if( isset($resp) && self::$retry_attempts==0 ){
+                            ++self::$retry_attempts;
                             return self::makeCall( $URL, $method, $queryparams, $postData, $MultipartFormData, $file_response, $authorizedCall  );
                         }else{
                             throw new SignException( $response->message, $response->code );
@@ -215,7 +216,7 @@ abstract class ApiClient{
 
             $httpObject->status           = $status["http_code"];
             $httpObject->data             = (json_decode( $response )!=null) ? json_decode( $response ) : $response;
-            $httpObject->url              = $URL;
+            $httpObject->url              = $requestURL;
             $httpObject->method           = $method;
             $httpObject->request_headers  = $HEADERS;
             if( isset($mediaName) ){
@@ -223,6 +224,57 @@ abstract class ApiClient{
             }
 
             return $httpObject;
+        }
+    }
+
+    private static function openDownloadTempFile(){
+        $path = ZohoSign::getDownloadPath();
+
+        if( !is_dir($path) ){
+            throw new SignException("Unable to write to path($path).", -1);
+        }
+
+        $fp = false;
+        $tmp = null;
+        for( $i = 0; $i < 5; $i++ ){
+            $tmp = $path.'zsign_'.str_replace('.', '', uniqid('', true)).'.tmp';
+            $fp = @fopen($tmp, 'xb');
+            if( $fp !== false ){
+                break;
+            }
+        }
+
+        if( $fp === false ){
+            throw new SignException("Unable to create a temporary file in $path.", -1);
+        }
+
+        return array( $path, $tmp, $fp );
+    }
+
+    private static function deleteDownloadTempFile( $tmp ){
+        if( is_string($tmp) && is_file($tmp) ){
+            @unlink($tmp);
+        }
+    }
+
+    private static function publishDownload( $path, $tmp, $headers ){
+        $mediaName = null;
+        if( isset($headers['content-disposition'][0]) ){
+            $mediaName = substr( explode("=", explode(";", $headers['content-disposition'][0])[1] )[1], 1,-1);
+        }
+
+        if( isset($mediaName) ){
+            $mediaName = basename( str_replace('\\', '/', urldecode($mediaName)) );
+        }
+
+        if( !isset($mediaName) || $mediaName === '' || $mediaName === '.' || $mediaName === '..' ){
+            self::deleteDownloadTempFile($tmp);
+            throw new SignException("Download response included an invalid file name.", -1);
+        }
+
+        if( !rename($tmp, $path.$mediaName) ){
+            self::deleteDownloadTempFile($tmp);
+            throw new SignException("Failed to save the downloaded file.", -1);
         }
     }
 

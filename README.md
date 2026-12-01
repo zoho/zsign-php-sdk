@@ -204,16 +204,17 @@ setDownloadPath()
   Params: [String] path (local directory path)
   Return: -
   Throws: -
-  Description: Set the local directory path in which the files will be downloaded using ZohoSign functions
-               If not set, will default to "$_SERVER['DOCUMENT_ROOT']" path returned by PHP
+  Description: Set the local directory path in which the files will be downloaded using ZohoSign functions.
+               Call this before downloadRequest(), downloadDocument(), or downloadCompletionCertificate().
+               Use a directory outside the web document root.
 
 
 getDownloadPath()
   Params: -
   Return: -
-  Throws: -
+  Throws: SignException if setDownloadPath() was not called
   Description: Return the local download directory path set.
-                If not set, will default to "$_SERVER['DOCUMENT_ROOT']" path returned by PHP.
+                Throws if no path was configured. Does not default to DOCUMENT_ROOT.
 
 
 downloadRequest()

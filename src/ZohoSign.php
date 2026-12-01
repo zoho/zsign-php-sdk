@@ -357,8 +357,11 @@ abstract class ZohoSign{
 	}
 
 	public static function getDownloadPath(){
-		if( !isset(self::$downloadPath) ){
-			self::$downloadPath = $_SERVER['DOCUMENT_ROOT'];
+		if( !isset(self::$downloadPath) || self::$downloadPath === '' ){
+			throw new SignException(
+				"Download path is not set. Call ZohoSign::setDownloadPath() with a directory outside the web root.",
+				-1
+			);
 		}
 		if( substr(self::$downloadPath, -1)!="/" ){
 			self::$downloadPath .= "/";
