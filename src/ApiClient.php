@@ -145,17 +145,19 @@ abstract class ApiClient{
 
                     }else{ 
                         $responseJson = json_decode( $response );
-                        if( $responseJson->code == 0 ){
+                        if( is_object( $responseJson ) && isset( $responseJson->code ) && is_int( $responseJson->code ) && $responseJson->code === 0 ){
 
-                            return json_decode( $response );
-                        
-                        }else{
+                            return $responseJson;
 
-                            // sometimes, error in status 200 ?
-                            $errorMessage = self::constructErrorMessageFromAPIResponse( $responseJson );
-                            throw new SignException( $http_code_msg . $errorMessage, $responseJson->code );
-                        
                         }
+
+                        if( is_object( $responseJson ) && isset( $responseJson->message ) ){
+                            $errorMessage = self::constructErrorMessageFromAPIResponse( $responseJson );
+                            $errorCode = ( isset( $responseJson->code ) && is_int( $responseJson->code ) ) ? $responseJson->code : -1;
+                            throw new SignException( $http_code_msg . $errorMessage, $errorCode );
+                        }
+
+                        throw new SignException( $http_code_msg . "Unexpected Sign API response", -1 );
                     }
                     break;
 
@@ -236,19 +238,82 @@ abstract class ApiClient{
 
         $fp = false;
         $tmp = null;
-        for( $i = 0; $i < 5; $i++ ){
-            $tmp = $path.'zsign_'.str_replace('.', '', uniqid('', true)).'.tmp';
-            $fp = @fopen($tmp, 'xb');
-            if( $fp !== false ){
-                break;
+        $oldUmask = umask(0077);
+        try {
+            foreach( self::tempDirectoryCandidates($path) as $candidate ){
+                $tmpDir = $candidate;
+                if( $candidate === null ){
+                    $tmpDir = self::privateTempDirectory($path);
+                    if( $tmpDir === null ){
+                        continue;
+                    }
+                }
+                for( $i = 0; $i < 5; $i++ ){
+                    $tmp = $tmpDir.DIRECTORY_SEPARATOR.'zsign_'.self::randomTempName().'.tmp';
+                    $fp = @fopen($tmp, 'xb');
+                    if( $fp !== false ){
+                        break 2;
+                    }
+                }
             }
+        } finally {
+            umask($oldUmask);
         }
 
         if( $fp === false ){
-            throw new SignException("Unable to create a temporary file in $path.", -1);
+            throw new SignException("Unable to create a temporary file.", -1);
         }
 
         return array( $path, $tmp, $fp );
+    }
+
+    private static function tempDirectoryCandidates( $downloadPath ){
+        $dirs = array();
+
+        $sys = rtrim( (string) sys_get_temp_dir(), "/\\" );
+        if( $sys !== '' && is_dir($sys) ){
+            $dirs[] = $sys;
+        }
+
+        // null asks the caller to create a private directory after the system temp directory cannot be used.
+        $dirs[] = null;
+
+        $download = rtrim($downloadPath, "/\\");
+        if( $download !== '' && is_dir($download) ){
+            $dirs[] = $download;
+        }
+
+        return $dirs;
+    }
+
+    private static function privateTempDirectory( $downloadPath ){
+        $private = rtrim($downloadPath, "/\\").DIRECTORY_SEPARATOR.'.zsign-tmp';
+        if( !is_dir($private) ){
+            if( !@mkdir($private, 0700, true) && !is_dir($private) ){
+                return null;
+            }
+            @chmod($private, 0700);
+        }
+        return is_dir($private) ? $private : null;
+    }
+
+    private static function randomTempName(){
+        if( function_exists('random_bytes') ){
+            try {
+                return bin2hex(random_bytes(16));
+            } catch( \Exception $e ){
+            }
+        }
+
+        if( function_exists('openssl_random_pseudo_bytes') ){
+            $strong = false;
+            $bytes = openssl_random_pseudo_bytes(16, $strong);
+            if( $bytes !== false && $strong ){
+                return bin2hex($bytes);
+            }
+        }
+
+        throw new SignException("Unable to create a temporary file.", -1);
     }
 
     private static function deleteDownloadTempFile( $tmp ){
@@ -272,9 +337,14 @@ abstract class ApiClient{
             throw new SignException("Download response included an invalid file name.", -1);
         }
 
-        if( !rename($tmp, $path.$mediaName) ){
+        $dest = $path.$mediaName;
+        if( !rename($tmp, $dest) ){
+            // rename fails when the temp directory and the download directory are on different volumes
+            if( !copy($tmp, $dest) ){
+                self::deleteDownloadTempFile($tmp);
+                throw new SignException("Failed to save the downloaded file.", -1);
+            }
             self::deleteDownloadTempFile($tmp);
-            throw new SignException("Failed to save the downloaded file.", -1);
         }
     }
 

@@ -132,10 +132,10 @@ class OAuth {
 		);
 
 		$response = ApiClient::callURL(
-			'https://accounts.zoho.'.$this->DC.'/oauth/v2/token', // URL
-			ApiClient::POST, 							// METHOD
-			$params,									// PARAMS
-			null
+			'https://accounts.zoho.'.$this->DC.'/oauth/v2/token',
+			ApiClient::POST,
+			null,
+			http_build_query($params)
 		);
 
 		if( isset($response->data->access_token) ){
